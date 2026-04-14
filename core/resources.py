@@ -3,6 +3,7 @@ Gestión de recursos del entorno: arbustos (comida) y lagos (agua).
 
 Los recursos se representan como conjuntos de coordenadas (x, y) para
 búsquedas O(1). Los arbustos se regeneran tras un tiempo configurable.
+Incluye búsqueda de recurso más cercano para proximity reward.
 """
 
 from __future__ import annotations
@@ -88,3 +89,38 @@ class ResourceManager:
         if self.has_lake(x, y):
             return 2
         return 0
+
+    def nearest_bush_distance(self, x: int, y: int, max_radius: int = 10) -> float | None:
+        """
+        Calcula la distancia Manhattan al arbusto más cercano.
+
+        Búsqueda limitada a max_radius para eficiencia.
+
+        Returns:
+            Distancia Manhattan, o None si no hay arbusto dentro del radio.
+        """
+        return self._nearest_distance(x, y, self.bushes, max_radius)
+
+    def nearest_lake_distance(self, x: int, y: int, max_radius: int = 10) -> float | None:
+        """
+        Calcula la distancia Manhattan al lago más cercano.
+
+        Returns:
+            Distancia Manhattan, o None si no hay lago dentro del radio.
+        """
+        return self._nearest_distance(x, y, self.lakes, max_radius)
+
+    @staticmethod
+    def _nearest_distance(
+        x: int, y: int, resource_set: set[tuple[int, int]], max_radius: int
+    ) -> float | None:
+        """Búsqueda de distancia mínima Manhattan dentro de un radio."""
+        best = None
+        for rx, ry in resource_set:
+            dist = abs(rx - x) + abs(ry - y)
+            if dist <= max_radius:
+                if best is None or dist < best:
+                    best = dist
+                    if dist == 0:
+                        return 0.0  # Early exit
+        return float(best) if best is not None else None

@@ -27,7 +27,6 @@ graph TB
 
     subgraph "rendering/ — Visualización"
         REN[renderer.py<br/>Motor de rendering]
-        CAM[camera.py<br/>Sistema de cámara]
         HUD[hud.py<br/>Panel de stats]
         COL[colors.py<br/>Paleta de colores]
     end
@@ -41,7 +40,6 @@ graph TB
     RT --> REN
     RT --> S
     RS --> W
-    RS --> CAM
     RS --> S
 
     W --> A

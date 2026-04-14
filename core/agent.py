@@ -1,9 +1,10 @@
 """
 Agente inteligente del simulador.
 
-Un agente percibe su entorno inmediato, toma decisiones con su red neuronal,
-gestiona sus necesidades fisiológicas (hambre/sed/emociones) y acumula
-experiencia para entrenamiento REINFORCE.
+Percibe su entorno, toma decisiones con su red neuronal,
+gestiona hambre/sed, y envía su experiencia al SHARED BRAIN al morir.
+
+v3: Shared learning + visión 7×7 + penalización por quietud.
 """
 
 from __future__ import annotations
@@ -31,20 +32,14 @@ class Agent:
     """
     Agente autónomo con percepción, necesidades internas y cerebro neuronal.
 
-    Attributes:
-        x, y: Posición en el mapa.
-        hunger: Nivel de hambre [0–100]. Si llega a 0, muere.
-        thirst: Nivel de sed [0–100]. Si llega a 0, muere.
-        age: Edad en milisegundos simulados.
-        life_span: Duración máxima de vida (ms) asignada al nacer.
-        brain: Red neuronal que controla las decisiones.
-        buffer: Buffer de experiencia para REINFORCE.
-        alive: Si el agente está vivo.
+    CAMBIO v3: Al morir, su experiencia entrena el SHARED BRAIN
+    (no su propio cerebro), compartiendo aprendizaje con todos los agentes.
     """
 
     __slots__ = (
         "x", "y", "hunger", "thirst", "age", "life_span",
         "brain", "buffer", "alive", "_world", "_cfg",
+        "_last_action", "_prev_hunger", "_prev_thirst",
     )
 
     def __init__(
@@ -66,12 +61,14 @@ class Agent:
         self.alive = True
         self._world = world
         self._cfg = cfg
+        self._last_action = 0
+        self._prev_hunger = 100.0
+        self._prev_thirst = 100.0
 
     # ─── Properties ──────────────────────────────────
 
     @property
     def stage(self) -> str:
-        """Etapa de vida: 'child', 'adult', o 'elder'."""
         fraction = self.age / self.life_span if self.life_span > 0 else 1.0
         if fraction < 0.25:
             return "child"
@@ -81,51 +78,38 @@ class Agent:
 
     @property
     def happiness(self) -> float:
-        """Valor de felicidad derivado de hambre + sed [0–1]."""
         return (self.hunger + self.thirst) / 200.0
 
     @property
     def fear(self) -> float:
-        """Valor de miedo (inverso de felicidad) [0–1]."""
         return 1.0 - self.happiness
 
     # ─── Percepción ──────────────────────────────────
 
     def sense(self) -> np.ndarray:
         """
-        Construye el vector de observación del agente.
-
-        Componentes:
-            - Visión local: cuadrícula (2R+1)² alrededor del agente.
-              Cada celda codificada como: 0=vacío, 1=arbusto, 2=lago, 3=otro agente.
-              Normalizado a [0, 1].
-            - Estados internos: hunger/100, thirst/100.
-            - Emociones: happiness, fear.
-
-        Returns:
-            Vector numpy de dimensión BRAIN.input_size.
+        Vector de observación (61 dimensiones):
+            - Visión local 7×7 = 49 valores
+            - Estados internos: 4 valores
+            - Última acción (one-hot): 6 valores
+            - Deltas: 2 valores
         """
         world = self._world
-        R = self._cfg.vision_radius
+        R = self._cfg.vision_radius  # 3 → 7×7
         vision = []
 
         for dy in range(-R, R + 1):
             for dx in range(-R, R + 1):
                 nx, ny = self.x + dx, self.y + dy
                 if 0 <= nx < MAP.width and 0 <= ny < MAP.height:
-                    # Comprobar recursos
                     content = world.resources.cell_content(nx, ny)
                     if content != 0:
                         vision.append(content / 3.0)
                     else:
-                        # Comprobar otros agentes
-                        occupied = any(
-                            a.alive and a.x == nx and a.y == ny
-                            for a in world.agents if a is not self
-                        )
+                        occupied = (nx, ny) in world.occupancy and (nx, ny) != (self.x, self.y)
                         vision.append(1.0 if occupied else 0.0)
                 else:
-                    vision.append(0.0)  # Fuera del mapa
+                    vision.append(0.0)
 
         internals = [
             self.hunger / 100.0,
@@ -134,41 +118,37 @@ class Agent:
             self.fear,
         ]
 
-        return np.array(vision + internals, dtype=np.float64)
+        action_onehot = [0.0] * 6
+        action_onehot[self._last_action] = 1.0
+
+        delta_hunger = (self.hunger - self._prev_hunger) / 100.0
+        delta_thirst = (self.thirst - self._prev_thirst) / 100.0
+
+        obs = vision + internals + action_onehot + [delta_hunger, delta_thirst]
+        return np.array(obs, dtype=np.float64)
 
     # ─── Acción ──────────────────────────────────────
 
     def step(self, trainer: Trainer, dt_ms: int = TRAIN.dt_ms) -> Agent | None:
-        """
-        Ejecuta un paso completo: percibir → decidir → actuar → actualizar.
-
-        Args:
-            trainer: Instancia del entrenador para calcular rewards.
-            dt_ms: Incremento de tiempo simulado.
-
-        Returns:
-            Un nuevo Agent hijo si se reprodujo, o None.
-        """
+        """Percibir → decidir → actuar → registrar experiencia."""
         if not self.alive:
             return None
 
-        # Muerte por vejez
         if self.age > self.life_span:
             self._die(trainer, died_naturally=True)
             return None
 
-        # Percibir
+        self._prev_hunger = self.hunger
+        self._prev_thirst = self.thirst
+
         obs = self.sense()
-
-        # Decidir
         action, log_prob, cache = self.brain.select_action(obs)
+        self._last_action = action
 
-        # Moverse
         dx, dy = MOVES[action] if 0 <= action < len(MOVES) else (0, 0)
         self.x = int(np.clip(self.x + dx, 0, MAP.width - 1))
         self.y = int(np.clip(self.y + dy, 0, MAP.height - 1))
 
-        # Interactuar con recursos
         ate = False
         drank = False
 
@@ -184,53 +164,65 @@ class Agent:
             self.thirst = min(100.0, self.thirst + self._cfg.drink_restore)
             drank = True
 
-        # Decaimiento natural
         self.hunger -= self._cfg.hunger_decay
         self.thirst -= self._cfg.thirst_decay
 
-        # ¿Murió?
+        dist_bush = self._world.resources.nearest_bush_distance(self.x, self.y)
+        dist_lake = self._world.resources.nearest_lake_distance(self.x, self.y)
+
         if self.hunger <= 0 or self.thirst <= 0:
-            reward = trainer.compute_reward(alive=False, ate=ate, drank=drank, died=True)
-            self.buffer.push(action, log_prob, reward, cache)
+            reward = trainer.compute_reward(
+                alive=False, ate=ate, drank=drank, died=True,
+                action=action, hunger=self.hunger, thirst=self.thirst,
+            )
+            self.buffer.push(action, reward, cache)
             self._die(trainer)
             return None
 
-        # Combate (acción 5)
         if action == 5 and self.stage in ("adult", "elder"):
             for other in self._world.agents:
                 if other is not self and other.alive and other.x == self.x and other.y == self.y:
                     if random.random() > 0.5:
                         other._die(trainer)
                     else:
-                        reward = trainer.compute_reward(alive=False, ate=ate, drank=drank, died=True)
-                        self.buffer.push(action, log_prob, reward, cache)
+                        reward = trainer.compute_reward(
+                            alive=False, ate=ate, drank=drank, died=True,
+                            action=action, hunger=self.hunger, thirst=self.thirst,
+                        )
+                        self.buffer.push(action, reward, cache)
                         self._die(trainer)
                         return None
                     break
 
-        # Registrar experiencia
-        reward = trainer.compute_reward(alive=True, ate=ate, drank=drank, died=False)
-        self.buffer.push(action, log_prob, reward, cache)
+        reward = trainer.compute_reward(
+            alive=True, ate=ate, drank=drank, died=False,
+            action=action, hunger=self.hunger, thirst=self.thirst,
+            dist_to_bush=dist_bush, dist_to_lake=dist_lake,
+        )
+        self.buffer.push(action, reward, cache)
 
-        # Envejecer
         self.age += dt_ms
 
-        # Reproducción
         child = None
         if self._can_reproduce():
-            child = self._reproduce()
+            child = self._reproduce(trainer)
 
         return child
 
     # ─── Muerte ──────────────────────────────────────
 
     def _die(self, trainer: Trainer, died_naturally: bool = False) -> None:
-        """Marca al agente como muerto y actualiza su cerebro con la experiencia."""
+        """
+        Al morir: entrena el SHARED BRAIN con su experiencia.
+
+        ANTES: Entrenaba su propio cerebro (que se descartaba).
+        AHORA: Entrena trainer.shared_brain → todos los agentes aprenden.
+        """
         self.alive = False
 
-        # Entrenar con la experiencia acumulada
+        # Entrenar el cerebro COMPARTIDO (no el propio)
         if len(self.buffer) > 0:
-            trainer.update_agent(self.brain, self.buffer)
+            trainer.train_from_buffer(self.buffer)
 
         # Reportar al mundo para tracking del mejor
         if self._world is not None:
@@ -246,12 +238,17 @@ class Agent:
             and self.thirst > self._cfg.reproduce_thirst_threshold
         )
 
-    def _reproduce(self) -> Agent:
-        """Crea un hijo con cerebro mutado."""
+    def _reproduce(self, trainer: Trainer) -> Agent:
+        """
+        Hijo hereda el SHARED BRAIN actual (no el del padre).
+
+        Esto asegura que el hijo siempre tiene la versión más
+        reciente del aprendizaje global, con mutación para diversidad.
+        """
         child = Agent(
             x=self.x,
             y=self.y,
-            brain=self.brain,
+            brain=trainer.shared_brain,  # Brain global, no el del padre
             world=self._world,
             cfg=self._cfg,
         )

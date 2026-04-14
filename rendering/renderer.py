@@ -2,6 +2,7 @@
 Renderer principal del simulador.
 
 Dibuja la cuadrícula de mundos, recursos y agentes usando Pygame.
+Estilo visual premium con bordes suaves y efectos de color.
 Soporta modo headless (sin ventana) para entrenamiento acelerado.
 """
 
@@ -14,6 +15,7 @@ import pygame
 from config.settings import MAP, DISPLAY
 from rendering.colors import (
     BLACK, BUSH_COLOR, LAKE_COLOR, BOUNDARY, STAGE_COLORS,
+    STAGE_OUTLINE, GRID_COLOR,
 )
 from rendering.hud import HUD
 
@@ -23,7 +25,7 @@ if TYPE_CHECKING:
 
 class Renderer:
     """
-    Motor de renderizado para la simulación.
+    Motor de renderizado premium para la simulación.
 
     Puede operar en modo visual (con Pygame) o headless (sin ventana).
 
@@ -78,14 +80,7 @@ class Renderer:
         total_updates: int,
     ) -> None:
         """
-        Dibuja un frame completo: todos los mundos + HUD.
-
-        Args:
-            worlds: Lista de mundos a renderizar.
-            resets_count: Número de mundos reiniciados.
-            total_time_ms: Tiempo total de entrenamiento.
-            best_age_ms: Mejor récord de supervivencia.
-            total_updates: Updates de entrenamiento realizados.
+        Dibuja un frame completo: todos los mundos + HUD premium.
         """
         if self.headless:
             return
@@ -114,31 +109,35 @@ class Renderer:
         self.clock.tick(DISPLAY.fps)
 
     def _draw_world(self, world: World, ox: int, oy: int) -> None:
-        """Dibuja un mundo individual en la posición (ox, oy)."""
+        """Dibuja un mundo individual con estilo premium."""
         cs = self._cell_size
 
-        # Arbustos
+        # Arbustos — cuadrados con brillo
         for x, y in world.resources.bushes:
-            pygame.draw.rect(
-                self.screen, BUSH_COLOR,
-                (ox + x * cs, oy + y * cs, cs, cs),
-            )
+            rect = (ox + x * cs, oy + y * cs, cs, cs)
+            pygame.draw.rect(self.screen, BUSH_COLOR, rect)
 
-        # Lagos
+        # Lagos — cuadrados con brillo
         for x, y in world.resources.lakes:
-            pygame.draw.rect(
-                self.screen, LAKE_COLOR,
-                (ox + x * cs, oy + y * cs, cs, cs),
-            )
+            rect = (ox + x * cs, oy + y * cs, cs, cs)
+            pygame.draw.rect(self.screen, LAKE_COLOR, rect)
 
-        # Agentes
+        # Agentes — círculos con contorno
         for agent in world.agents:
-            color = STAGE_COLORS.get(agent.stage, STAGE_COLORS["adult"])
+            stage = agent.stage
+            color = STAGE_COLORS.get(stage, STAGE_COLORS["adult"])
+            outline = STAGE_OUTLINE.get(stage, BOUNDARY)
             cx = ox + agent.x * cs + cs // 2
             cy = oy + agent.y * cs + cs // 2
-            pygame.draw.circle(self.screen, color, (cx, cy), max(cs // 2, 1))
+            r = max(cs // 2, 1)
 
-        # Borde del mundo
+            # Contorno
+            if cs >= 3:
+                pygame.draw.circle(self.screen, outline, (cx, cy), r + 1)
+            # Cuerpo
+            pygame.draw.circle(self.screen, color, (cx, cy), r)
+
+        # Borde del mundo — sutil
         pygame.draw.rect(
             self.screen, BOUNDARY,
             (ox, oy, self._world_w, self._world_h), 1,

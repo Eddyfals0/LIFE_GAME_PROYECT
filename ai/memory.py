@@ -1,8 +1,9 @@
 """
 Buffer de experiencia para los agentes.
 
-Almacena transiciones (observación, acción, recompensa, log_prob, cache)
+Almacena transiciones (observación, acción, recompensa, cache)
 y calcula returns con descuento temporal para REINFORCE.
+Optimizado: no almacena log_probs (redundante con cache).
 """
 
 from __future__ import annotations
@@ -18,10 +19,12 @@ class ExperienceBuffer:
 
     Cada step se registra con `push()` y al final del episodio
     se calculan los returns con descuento usando `compute_returns()`.
+
+    NOTA: La normalización de returns se eliminó de aquí para evitar
+    doble normalización con el baseline del Trainer.
     """
 
     def __init__(self):
-        self.log_probs: list[float] = []
         self.rewards: list[float] = []
         self.actions: list[int] = []
         self.caches: list[dict] = []
@@ -29,13 +32,11 @@ class ExperienceBuffer:
     def push(
         self,
         action: int,
-        log_prob: float,
         reward: float,
         cache: dict,
     ) -> None:
         """Registra una transición."""
         self.actions.append(action)
-        self.log_probs.append(log_prob)
         self.rewards.append(reward)
         self.caches.append(cache)
 
@@ -45,11 +46,10 @@ class ExperienceBuffer:
 
         G_t = r_t + γ·r_{t+1} + γ²·r_{t+2} + ...
 
-        Los returns se normalizan (media=0, std=1) para estabilizar
-        el entrenamiento.
+        NO se normalizan aquí — el Trainer aplica el baseline.
 
         Returns:
-            Array de returns normalizados, uno por step.
+            Array de returns brutos, uno por step.
         """
         T = len(self.rewards)
         if T == 0:
@@ -61,16 +61,10 @@ class ExperienceBuffer:
             G = self.rewards[t] + gamma * G
             returns[t] = G
 
-        # Normalizar
-        std = returns.std()
-        if std > 1e-8:
-            returns = (returns - returns.mean()) / std
-
         return returns
 
     def clear(self) -> None:
         """Limpia el buffer para el siguiente episodio."""
-        self.log_probs.clear()
         self.rewards.clear()
         self.actions.clear()
         self.caches.clear()

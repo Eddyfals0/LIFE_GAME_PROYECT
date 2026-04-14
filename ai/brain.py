@@ -2,7 +2,7 @@
 Red neuronal mejorada para los agentes.
 
 Arquitectura de 3 capas ocultas con ReLU, softmax estable,
-y soporte para REINFORCE (almacena log-probabilidades por acción).
+soporte para REINFORCE con entropy bonus y gradient clipping.
 """
 
 from __future__ import annotations
@@ -17,7 +17,12 @@ class EnhancedBrain:
     Red neuronal feedforward de 3 capas ocultas.
 
     Arquitectura:
-        Input(29) → Dense(64, ReLU) → Dense(32, ReLU) → Dense(16, ReLU) → Dense(6, Softmax)
+        Input(37) → Dense(64, ReLU) → Dense(32, ReLU) → Dense(16, ReLU) → Dense(6, Softmax)
+
+    Mejoras sobre la versión anterior:
+        - Entropy bonus para mantener exploración
+        - Gradient clipping para estabilidad
+        - Cache optimizado (sin almacenar pre-activaciones redundantes)
 
     Attributes:
         W1, W2, W3, W4: Matrices de pesos.
@@ -27,7 +32,6 @@ class EnhancedBrain:
 
     def __init__(self, cfg: object = BRAIN):
         self._cfg = cfg
-        scale = 0.1
 
         # He initialization (sqrt(2/fan_in)) para ReLU
         self.W1 = np.random.randn(cfg.input_size, cfg.hidden1_size) * np.sqrt(2.0 / cfg.input_size)
@@ -39,7 +43,7 @@ class EnhancedBrain:
         self.W3 = np.random.randn(cfg.hidden2_size, cfg.hidden3_size) * np.sqrt(2.0 / cfg.hidden2_size)
         self.b3 = np.zeros(cfg.hidden3_size)
 
-        self.W4 = np.random.randn(cfg.hidden3_size, cfg.output_size) * scale
+        self.W4 = np.random.randn(cfg.hidden3_size, cfg.output_size) * 0.1
         self.b4 = np.zeros(cfg.output_size)
 
         self.lr = cfg.learning_rate
@@ -54,6 +58,7 @@ class EnhancedBrain:
         Returns:
             (probs, cache) donde probs son probabilidades por acción
             y cache contiene activaciones intermedias para backprop.
+            Cache optimizado: solo guarda h (post-ReLU), no z (pre-ReLU).
         """
         # Capa 1
         z1 = x @ self.W1 + self.b1
@@ -73,11 +78,9 @@ class EnhancedBrain:
         exp_logits = np.exp(logits_stable)
         probs = exp_logits / (exp_logits.sum() + 1e-8)
 
+        # Cache optimizado: h == 0 equivale a z <= 0 para ReLU
         cache = {
-            "x": x, "z1": z1, "h1": h1,
-            "z2": z2, "h2": h2,
-            "z3": z3, "h3": h3,
-            "logits": logits, "probs": probs,
+            "x": x, "h1": h1, "h2": h2, "h3": h3, "probs": probs,
         }
         return probs, cache
 
@@ -95,23 +98,23 @@ class EnhancedBrain:
 
     def policy_gradient_update(
         self,
-        saved_log_probs: list[float],
         saved_caches: list[dict],
         saved_actions: list[int],
         returns: np.ndarray,
     ) -> None:
         """
-        Actualiza los pesos usando REINFORCE con baseline.
+        Actualiza los pesos usando REINFORCE con entropy bonus y gradient clipping.
 
-        Para cada step t:
-            ∇J ≈ Σ_t [ return_t * ∇ log π(a_t|s_t) ]
+        ∇J ≈ Σ_t [ G_t · ∇ log π(a_t|s_t) + β · ∇ H(π) ]
 
         Args:
-            saved_log_probs: Log-probabilidades de las acciones tomadas.
             saved_caches: Caches del forward pass en cada step.
             saved_actions: Acciones tomadas en cada step.
-            returns: Returns con descuento (ya normalizados).
+            returns: Returns con descuento (ya ajustados por baseline).
         """
+        entropy_coeff = self._cfg.entropy_coeff
+        max_grad_norm = self._cfg.max_grad_norm
+
         # Acumular gradientes
         dW1 = np.zeros_like(self.W1)
         db1 = np.zeros_like(self.b1)
@@ -132,47 +135,61 @@ class EnhancedBrain:
             h2 = cache["h2"]
             h1 = cache["h1"]
             x = cache["x"]
-            z1 = cache["z1"]
-            z2 = cache["z2"]
-            z3 = cache["z3"]
 
-            # Gradiente de la capa de salida (softmax + log-prob)
+            # ── Gradiente de policy: ∇ log π(a|s) ──
             d_logits = -probs.copy()
             d_logits[action] += 1.0  # ∇ log π(a|s) = (1_a - π)
             d_logits *= G  # Escalar por return
+
+            # ── Entropy bonus: ∇ H(π) = -∇ Σ π log π ──
+            # ∇H respecto a logits = π · (log π + 1) (negado para maximizar entropía)
+            log_probs = np.log(probs + 1e-8)
+            d_entropy = -probs * (log_probs + 1.0)
+            d_logits += entropy_coeff * d_entropy
+
+            # ── Backprop ──
 
             # Capa 4 (output)
             dW4 += np.outer(h3, d_logits)
             db4 += d_logits
 
-            # Backprop a capa 3
+            # Backprop a capa 3 (ReLU mask: h == 0 → gradiente = 0)
             dh3 = d_logits @ self.W4.T
-            dh3[z3 <= 0] = 0  # ReLU derivative
+            dh3[h3 <= 0] = 0  # ReLU derivative reconstruida desde h
             dW3 += np.outer(h2, dh3)
             db3 += dh3
 
             # Backprop a capa 2
             dh2 = dh3 @ self.W3.T
-            dh2[z2 <= 0] = 0
+            dh2[h2 <= 0] = 0
             dW2 += np.outer(h1, dh2)
             db2 += dh2
 
             # Backprop a capa 1
             dh1 = dh2 @ self.W2.T
-            dh1[z1 <= 0] = 0
+            dh1[h1 <= 0] = 0
             dW1 += np.outer(x, dh1)
             db1 += dh1
 
         # Normalizar por número de steps
         n = max(len(saved_actions), 1)
-        self.W1 += self.lr * dW1 / n
-        self.b1 += self.lr * db1 / n
-        self.W2 += self.lr * dW2 / n
-        self.b2 += self.lr * db2 / n
-        self.W3 += self.lr * dW3 / n
-        self.b3 += self.lr * db3 / n
-        self.W4 += self.lr * dW4 / n
-        self.b4 += self.lr * db4 / n
+        grads = [dW1/n, db1/n, dW2/n, db2/n, dW3/n, db3/n, dW4/n, db4/n]
+
+        # ── Gradient clipping por norma global ──
+        total_norm = np.sqrt(sum(np.sum(g**2) for g in grads))
+        if total_norm > max_grad_norm:
+            scale = max_grad_norm / (total_norm + 1e-8)
+            grads = [g * scale for g in grads]
+
+        # Aplicar gradientes
+        self.W1 += self.lr * grads[0]
+        self.b1 += self.lr * grads[1]
+        self.W2 += self.lr * grads[2]
+        self.b2 += self.lr * grads[3]
+        self.W3 += self.lr * grads[4]
+        self.b3 += self.lr * grads[5]
+        self.W4 += self.lr * grads[6]
+        self.b4 += self.lr * grads[7]
 
     def mutate(self, sigma: float | None = None) -> None:
         """Aplica mutación gaussiana a todos los pesos (para evolución)."""

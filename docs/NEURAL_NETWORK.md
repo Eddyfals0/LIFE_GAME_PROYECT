@@ -1,37 +1,40 @@
-# Red Neuronal — Documentación Técnica
+# Red Neuronal — Documentación Técnica (v2)
 
 ## Arquitectura
 
 La red neuronal `EnhancedBrain` es un perceptrón multicapa (MLP) feedforward con 3 capas ocultas:
 
 ```
-Input (29) ──→ [Dense + ReLU] (64) ──→ [Dense + ReLU] (32) ──→ [Dense + ReLU] (16) ──→ [Dense + Softmax] (6)
+Input (37) ──→ [Dense + ReLU] (64) ──→ [Dense + ReLU] (32) ──→ [Dense + ReLU] (16) ──→ [Dense + Softmax] (6)
 ```
 
 ### Dimensiones
 
 | Capa | Entrada | Salida | Parámetros (W + b) | Activación |
 |------|---------|--------|--------------------|------------|
-| 1 | 29 | 64 | 29×64 + 64 = 1,920 | ReLU |
+| 1 | 37 | 64 | 37×64 + 64 = 2,432 | ReLU |
 | 2 | 64 | 32 | 64×32 + 32 = 2,080 | ReLU |
 | 3 | 32 | 16 | 32×16 + 16 = 528 | ReLU |
 | 4 (output) | 16 | 6 | 16×6 + 6 = 102 | Softmax |
 
-**Total: 4,630 parámetros**
+**Total: 5,142 parámetros**
 
-### Vector de Entrada (29 dimensiones)
+---
 
-| Posición | Contenido | Rango |
-|----------|-----------|-------|
-| 0–24 | Visión local (5×5 celdas) | [0, 1] normalizado |
-| 25 | Hambre | [0, 1] |
-| 26 | Sed | [0, 1] |
-| 27 | Felicidad | [0, 1] |
-| 28 | Miedo | [0, 1] |
+## Vector de Entrada (37 dimensiones)
+
+| Posición | Contenido | Rango | Propósito |
+|----------|-----------|-------|-----------|
+| 0–24 | Visión local (5×5 celdas) | [0, 1] | Percepción espacial |
+| 25 | Hambre | [0, 1] | Estado fisiológico |
+| 26 | Sed | [0, 1] | Estado fisiológico |
+| 27 | Felicidad | [0, 1] | Señal emocional |
+| 28 | Miedo | [0, 1] | Señal de urgencia |
+| 29–34 | Última acción (one-hot) | {0, 1} | Memoria temporal |
+| 35 | Δ Hambre (cambio) | [−1, 1] | Tendencia |
+| 36 | Δ Sed (cambio) | [−1, 1] | Tendencia |
 
 ### Codificación de la Visión
-
-Cada celda en la ventana 5×5 se codifica como:
 
 | Valor | Significado |
 |-------|-------------|
@@ -40,95 +43,88 @@ Cada celda en la ventana 5×5 se codifica como:
 | 0.67 | Lago (agua) |
 | 1.0 | Otro agente |
 
-### Vector de Salida (6 acciones)
-
-| Índice | Acción | (dx, dy) |
-|--------|--------|----------|
-| 0 | Quedarse quieto | (0, 0) |
-| 1 | Mover arriba | (0, −1) |
-| 2 | Mover abajo | (0, +1) |
-| 3 | Mover izquierda | (−1, 0) |
-| 4 | Mover derecha | (+1, 0) |
-| 5 | Atacar / Quieto | (0, 0) |
-
 ---
 
-## Inicialización
+## Mejoras v2
 
-### He Initialization (Kaiming)
+### 1. Entropy Bonus (Exploración)
 
-Para capas con ReLU, usamos He initialization:
+Se agrega un término de entropía al gradiente de política:
 
 ```
-W ~ N(0, sqrt(2 / fan_in))
+∇J = Σ_t [ G_t · ∇ log π(a_t|s_t) + β · ∇ H(π) ]
 ```
 
-Esto previene el problema de vanishing/exploding gradients en redes profundas con ReLU.
+Donde H(π) = −Σ π(a) · log π(a). El coeficiente β = 0.01 incentiva a la red a mantener incertidumbre entre acciones, evitando el colapso a una política determinista.
 
-### Bias
+**Sin entropy bonus:** El agente aprende a siempre ir a la derecha → se queda atrapado.
+**Con entropy bonus:** El agente mantiene exploración → descubre mejores estrategias.
 
-Todos los bias se inicializan en **0**.
+### 2. Gradient Clipping
 
----
-
-## Forward Pass
+Los gradientes se limitan por norma global:
 
 ```python
-z1 = x @ W1 + b1       # Capa 1
-h1 = max(0, z1)         # ReLU
-
-z2 = h1 @ W2 + b2       # Capa 2
-h2 = max(0, z2)         # ReLU
-
-z3 = h2 @ W3 + b3       # Capa 3
-h3 = max(0, z3)         # ReLU
-
-logits = h3 @ W4 + b4   # Capa output
-probs = softmax(logits)  # Normalización
+total_norm = sqrt(Σ ||grad||²)
+if total_norm > max_grad_norm:  # max = 1.0
+    grads *= max_grad_norm / total_norm
 ```
 
-### Softmax Numéricamente Estable
+Esto previene actualizaciones destructivas cuando un episodio produce returns extremos.
 
-```python
-logits_stable = logits - max(logits)  # Prevent overflow
-exp_logits = exp(logits_stable)
-probs = exp_logits / sum(exp_logits)
-```
+### 3. Memoria Temporal
+
+El agente ahora sabe "de dónde viene":
+- **Última acción** (one-hot de 6 dims): permite secuencias como "fui a la derecha, ahora sigo derecha"
+- **Δ Hambre y Δ Sed**: la red puede detectar "mi hambre está bajando rápido" vs "acabo de comer"
+
+### 4. Cache Optimizado
+
+Se eliminó el almacenamiento de pre-activaciones (z1, z2, z3). La máscara ReLU se reconstruye desde h (h == 0 ↔ z ≤ 0), reduciendo el uso de memoria por step en ~40%.
+
+### 5. Proximity Reward
+
+El trainer ahora recompensa **acercarse** al recurso necesario:
+- Si hambre < 50 y hay arbusto a distancia d: reward += 0.5 × (1 − d/10)
+- Si sed < 50 y hay lago a distancia d: reward += 0.5 × (1 − d/10)
+
+Esto crea un gradiente suave que guía al agente hacia los recursos.
+
+### 6. Percepción O(1)
+
+La detección de otros agentes usa un `set` pre-calculado (`occupancy map`) en vez de iterar sobre todos los agentes. Reducción de O(N²) a O(N).
 
 ---
 
-## Selección de Acción
+## Comparación de Versiones
 
-La acción se **muestrea** de la distribución de probabilidad (no argmax), lo que permite exploración:
-
-```python
-action = random_choice(6, p=probs)
-log_prob = log(probs[action])
-```
-
----
-
-## Evolución por Mutación
-
-Cuando un agente se reproduce, su hijo hereda una copia del cerebro con **mutación gaussiana**:
-
-```python
-W += N(0, σ) × ones(shape)   # σ = 0.05
-```
-
-Esto permite exploración evolutiva además del gradient descent.
+| Aspecto | v1 | v2 |
+|---------|----|----|
+| Input size | 29 | **37** |
+| Parámetros | 4,630 | **5,142** |
+| Entropy bonus | No | **Sí (β=0.01)** |
+| Gradient clipping | No | **Sí (norm=1.0)** |
+| Memoria temporal | No | **Última acción + Δstats** |
+| Proximity reward | No | **Sí (radio=10)** |
+| Percepción agentes | O(N²) | **O(1) occupancy** |
+| Cache size/step | ~300 floats | **~180 floats** |
+| Normalización returns | Doble | **Baseline + std** |
+| Low stat penalty | No | **Sí (< 20 → −0.5)** |
 
 ---
 
-## Mejoras vs. Versión Anterior
+## Hiperparámetros
 
-| Aspecto | Antes (SimpleBrain) | Ahora (EnhancedBrain) |
-|---------|--------------------|-----------------------|
-| Capas ocultas | 1 | 3 |
-| Activación | tanh | ReLU |
-| Inicialización | Random ×0.1 | He initialization |
-| Bias | No | Sí |
-| Input | 31 (con ruido random) | 29 (solo señal útil) |
-| Parámetros | ~1,184 | ~4,630 |
-| Backprop | No (solo mutación) | Sí (policy gradient completo) |
-| Softmax | Básica | Numéricamente estable |
+| Parámetro | Valor | Archivo |
+|-----------|-------|---------|
+| `learning_rate` | 0.001 | `config/settings.py` |
+| `mutation_sigma` | 0.05 | `config/settings.py` |
+| `entropy_coeff` | 0.01 | `config/settings.py` |
+| `max_grad_norm` | 1.0 | `config/settings.py` |
+| `gamma` | 0.99 | `config/settings.py` |
+| `reward_alive` | +1.0 | `config/settings.py` |
+| `reward_eat` | +5.0 | `config/settings.py` |
+| `reward_drink` | +5.0 | `config/settings.py` |
+| `reward_death` | −10.0 | `config/settings.py` |
+| `reward_proximity` | +0.5 | `config/settings.py` |
+| `reward_low_stat` | −0.5 | `config/settings.py` |

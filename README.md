@@ -27,25 +27,36 @@ pip install -r requirements.txt
 ### Ejecutar
 
 ```bash
-# Entrenamiento multi-mundo (16 mundos simultáneos)
+# Entrenamiento visual (16 mundos, interfaz gráfica)
 python run_training.py
 
-# Entrenamiento acelerado (sin ventana gráfica)
-python run_training.py --headless
+# 🚀 Entrenamiento TURBO (64 mundos, solo consola, máxima velocidad)
+python run_turbo.py
 
-# Simulación interactiva (un solo mundo, cámara libre)
+# Turbo con más mundos
+python run_turbo.py --worlds 128
+
+# Simulación interactiva (un solo mundo)
 python run_simulation.py
 ```
 
 ---
 
-## 🎮 Controles
+## 🎮 Modos de Ejecución
+
+| Modo | Comando | Mundos | Velocidad | Uso |
+|------|---------|--------|-----------|-----|
+| **Visual** | `python run_training.py` | 16 | Normal | Observar el entrenamiento |
+| **Turbo** | `python run_turbo.py` | 64 | Máxima | Entrenar en serio |
+| **Simulación** | `python run_simulation.py` | 1 | Real-time | Explorar un mundo |
+
+### Controles
 
 | Tecla | Acción |
 |-------|--------|
-| `W/A/S/D` | Mover cámara |
 | `Click izquierdo` | Agregar agente (en simulación) |
 | `Cerrar ventana` | Guardar progreso y salir |
+| `Ctrl+C` | Guardar y salir (en turbo) |
 
 ---
 
@@ -72,7 +83,6 @@ LIFE_GAME_PROYECT/
 │
 ├── rendering/               # Visualización
 │   ├── renderer.py          # Motor de rendering (visual/headless)
-│   ├── camera.py            # Sistema de cámara
 │   ├── hud.py               # Panel de estadísticas
 │   └── colors.py            # Paleta de colores
 │

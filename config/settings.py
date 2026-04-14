@@ -30,9 +30,9 @@ class MapConfig:
     width: int = 100
     height: int = 100
     cell_size: int = 2
-    bush_count: int = 150
-    lake_count: int = 50
-    bush_regen_time_ms: int = 3000
+    bush_count: int = 250         # +66% más arbustos (era 150)
+    lake_count: int = 80          # +60% más lagos (era 50)
+    bush_regen_time_ms: int = 2000  # Regeneran más rápido (era 3000)
 
 
 # ──────────────────────────────────────────────
@@ -73,15 +73,15 @@ class AgentConfig:
     max_per_world: int = 1000
     min_lifespan_ms: int = 120_000
     max_lifespan_ms: int = 240_000
-    hunger_decay: float = 0.5
-    thirst_decay: float = 0.5
+    hunger_decay: float = 0.25     # Mucho más lento (era 0.5) → 40s para morir
+    thirst_decay: float = 0.25     # Mucho más lento (era 0.5) → 40s para morir
     eat_restore: float = 80.0
     drink_restore: float = 80.0
     reproduce_hunger_threshold: float = 70.0
     reproduce_thirst_threshold: float = 70.0
     reproduce_hunger_cost: float = 30.0
     reproduce_thirst_cost: float = 30.0
-    vision_radius: int = 2
+    vision_radius: int = 3         # Mayor visión (era 2) → 7×7=49 celdas
 
 
 # ──────────────────────────────────────────────
@@ -90,13 +90,15 @@ class AgentConfig:
 @dataclass(frozen=True)
 class BrainConfig:
     """Hiperparámetros de la red neuronal."""
-    input_size: int = 29      # vision(5x5=25) + hunger + thirst + happiness + fear
+    input_size: int = 61      # vision(7×7=49) + internals(4) + last_action(6) + deltas(2)
     hidden1_size: int = 64
     hidden2_size: int = 32
     hidden3_size: int = 16
     output_size: int = 6      # quieto, arriba, abajo, izq, der, atacar
-    learning_rate: float = 1e-3
+    learning_rate: float = 3e-4   # Más bajo (era 1e-3) para estabilidad con shared learning
     mutation_sigma: float = 0.05
+    entropy_coeff: float = 0.01
+    max_grad_norm: float = 1.0
 
 
 # ──────────────────────────────────────────────
@@ -105,13 +107,17 @@ class BrainConfig:
 @dataclass(frozen=True)
 class TrainConfig:
     """Parámetros del algoritmo REINFORCE."""
-    gamma: float = 0.99          # Factor de descuento temporal
-    reward_alive: float = 1.0    # Recompensa por step vivo
-    reward_eat: float = 5.0      # Recompensa por comer
-    reward_drink: float = 5.0    # Recompensa por beber
-    reward_death: float = -10.0  # Penalización por morir
-    baseline_alpha: float = 0.01 # Tasa de actualización del baseline
-    dt_ms: int = 100             # Delta de tiempo por step
+    gamma: float = 0.99
+    reward_alive: float = 0.2      # Mucho más bajo (era 1.0) → no ahoga la señal
+    reward_eat: float = 10.0       # Más alto (era 5.0) → incentiva comer
+    reward_drink: float = 10.0     # Más alto (era 5.0) → incentiva beber
+    reward_death: float = -15.0    # Más castigo (era -10)
+    reward_proximity: float = 3.0  # 6× más fuerte (era 0.5) → guía real
+    proximity_radius: int = 15     # Radio más amplio (era 10)
+    reward_low_stat: float = -1.5  # 3× más fuerte (era -0.5)
+    reward_idle: float = -0.3      # NUEVO: penalizar quedarse quieto
+    baseline_alpha: float = 0.01
+    dt_ms: int = 100
 
 
 # ──────────────────────────────────────────────
